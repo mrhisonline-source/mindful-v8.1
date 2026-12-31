@@ -1,0 +1,61 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find and extract the newest source ZIP
+        run: |
+          shopt -s nullglob
+          # Pick the ZIP with the highest version number in its name
+          # (mindful-v4_4.zip beats mindful-v4.3.zip). Works with "_" or "." separators.
+          ZIP=""
+          for f in *.zip; do
+            v=$(printf '%s' "$f" | grep -oE '[0-9]+' | paste -sd. -)
+            echo "${v:-0}|$f"
+          done | sort -V > /tmp/zips.txt
+          if [ -s /tmp/zips.txt ]; then
+            ZIP=$(tail -n 1 /tmp/zips.txt | cut -d'|' -f2-)
+          fi
+
+          rm -rf _src
+          mkdir -p _src
+          if [ -n "$ZIP" ]; then
+            echo "Using ZIP: $ZIP"
+            unzip -q -o "$ZIP" -d _src
+          else
+            echo "No ZIP found, using the repository files directly"
+            find . -maxdepth 1 -mindepth 1 ! -name _src ! -name .git -exec cp -r {} _src/ \;
+          fi
+
+          GRADLE_FILE=$(find _src -name settings.gradle.kts | head -n 1)
+          if [ -z "$GRADLE_FILE" ]; then
+            echo "settings.gradle.kts not found"
+            exit 1
+          fi
+          PROJECT_DIR=$(dirname "$GRADLE_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project dir: $PROJECT_DIR"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleDebug --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mindful-debug-apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
